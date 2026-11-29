@@ -2,12 +2,25 @@
   <img src="assets/promo-readme-zh.svg" alt="它不是在思考，是卡住了" width="100%">
 </p>
 
+<h2 align="center">
+  <a href="https://github.com/Laurent928/dsh-thinking-guard/releases/latest/download/dsh-thinking-guard.zip">⬇️ 下载 dsh-thinking-guard.zip</a>
+</h2>
+
+<p align="center">
+  解压后：Windows 双击 <code>install.cmd</code>　·　macOS / Linux 跑 <code>./install.sh</code><br>
+  <sub>不用装 Node、不用 Git、不用 pnpm、不用碰命令行</sub>
+</p>
+
+<p align="center">
+  <sub>⚠️ npm 上的 <code>dsh-thinking-guard</code> <b>不是本项目</b>（那是另一位作者的同生态插件）。本项目目前只从上面的 zip 安装。</sub>
+</p>
+
 <p align="center">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-2dd4bf"></a>
   <a href="package.json"><img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22.15-60a5fa"></a>
   <a href="package.json"><img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.0--rc.1-a78bfa"></a>
-  <img alt="tests" src="https://img.shields.io/badge/tests-116%20passing-4ade80">
-  <img alt="version" src="https://img.shields.io/badge/version-2.3.3-f59e0b">
+  <img alt="tests" src="https://img.shields.io/badge/tests-120%20passing-4ade80">
+  <img alt="version" src="https://img.shields.io/badge/version-2.3.4-f59e0b">
 </p>
 
 <p align="center">

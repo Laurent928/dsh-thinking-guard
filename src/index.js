@@ -282,11 +282,11 @@ export const DEFAULTS = {
 /** 历史消毒里「转发」用的记号：打过标就不重复消毒，避免无限重发。 */
 const SCRUB_MARK = Symbol.for('dsh.thinking-guard.scrubbed');
 
-/** 一行是不是纯占位（「做。」「好。」「嗯。」这类没有宾语的过渡行）。 */
+/** 一行是不是纯占位（「做。」「好。」「嗯。」这类没有宾语的过渡行；英文对应 OK. / Go. / Hmm.）。 */
 export function isPlaceholderLine(line) {
   const text = String(line).trim();
   if (!text) return false;
-  return MARK_LINE.test(text) || (text.length <= 4 && /^嗯[，,。]?$/.test(text));
+  return MARK_LINE.test(text) || MARK_LINE_EN.test(text) || (text.length <= 4 && /^嗯[，,。]?$/.test(text));
 }
 
 /** 英文句子的归一化：小写、去标点、压空格。 */
@@ -553,6 +553,17 @@ export function scrubDegenerateReasoning(messages, cfg) {
 
 /** 无宾语的执行意图词，整行只有它自己。 */
 const MARK_LINE = /^[（(]?(做|好|写|输出|调用|执行|看|停|嗯|走|来|继续)[。，、)]*[。）)]?$/;
+
+/**
+ * 英文的同一类占位行：`OK.` `Go.` `Hmm.` `Next.`。
+ *
+ * 2026-11-30 补。之前只有中文词表，后果是**英文思考的历史剥离一个字都剥不掉**——
+ * `MARK_LINE` 是 scrub 和密度判据唯一的入口，英文用户装上等于半个瞎的。
+ *
+ * 词表刻意收窄：`well` / `so` / `now` / `yes` / `no` 这类在正常英文推理里太常见，
+ * 放进去会把正常思考也剥了。宁可少剥，不要剥错。
+ */
+const MARK_LINE_EN = /^[(\[]?(ok|okay|done|sure|next|go|wait|hmm+|alright|fine)[.!?。！？…]*[)\]]?$/i;
 
 /**
  * 流内判据用的宽松口径：任何 1–6 字的整行都算「短行」。
@@ -1083,7 +1094,9 @@ export function apply(ctx, config = {}) {
       let st = freshBlock();
       blockState.set(activeBlock, st);
 
-      const isPlaceholder = (line) => MARK_LINE.test(line) || (line.length <= 4 && /^嗯[，,。]?$/.test(line));
+      // 占位行判定统一走 isPlaceholderLine——这里原本内联了一份同样的正则，
+      // 两处不同步就会出现「剥历史的认它、算密度的不认它」这类隐形分叉。
+      const isPlaceholder = (line) => isPlaceholderLine(line);
       /** 读一张工具表里有没有伪工具名；返回 null 表示这张表看不出结论。 */
       const readToolList = (list) => {
         if (Array.isArray(list)) {
