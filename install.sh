@@ -9,7 +9,7 @@
 #   bash install.sh --dry-run    # 只打印计划，不动手
 set -euo pipefail
 
-PLUGIN_NAME="dsh-thinking-guard"
+PLUGIN_NAME="@laurent928/dsh-thinking-guard"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY=0
 for arg in "$@"; do

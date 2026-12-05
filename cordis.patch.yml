@@ -5,4 +5,4 @@
 # 浏览器半（package.json 的 dsh.client）在输入框工具条注册那颗字形。
 - insert:
     - id: thinking-guard
-      name: dsh-thinking-guard
+      name: '@laurent928/dsh-thinking-guard'

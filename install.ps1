@@ -1,4 +1,4 @@
-﻿# dsh-thinking-guard 一键安装（Windows · 无依赖）
+# dsh-thinking-guard 一键安装（Windows · 无依赖）
 #
 # 只要 Windows 自带的 PowerShell，不需要 Git、不需要 Node、不需要 pnpm。
 #
@@ -22,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$PluginName = 'dsh-thinking-guard'
+$PluginName = '@laurent928/dsh-thinking-guard'
 $Here = $PSScriptRoot
 if (-not $Here) { $Here = Split-Path -Parent $MyInvocation.MyCommand.Definition }
 

@@ -10,7 +10,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const PKG = 'dsh-thinking-guard';
+// 包名从 package.json 读，不在这里硬编码——2026-12-05 改名（加 scope）时，
+// 硬编码的那份让两个用例红了，而 id 必须等于包名本身是对的，错的是测试。
+const PKG = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8')).name;
 const source = fs.readFileSync(path.join(here, '..', 'lib', 'client.js'), 'utf8');
 
 function makeReact() {
@@ -44,7 +46,7 @@ function loadViaModuleLoader(React = makeReact(), options = {}) {
 
 test('外壳：必须是 __ModuleLoader__ 包装、id 是包名、React 走 require', () => {
   assert.match(source.trimStart(), /^window\.__ModuleLoader__\.load\(\{ id: /);
-  assert.ok(source.includes('id: "dsh-thinking-guard"'), 'id 应为包名');
+  assert.ok(source.includes(`id: "${PKG}"`), 'id 应为包名');
   assert.ok(source.includes('var React = require("react");'), 'React 必须由 require 注入');
   assert.ok(source.trimEnd().endsWith('return module.exports; } });'), '尾部必须 return module.exports');
   assert.doesNotMatch(source, /__ModuleLoader__\.load\([^)]*\)\s*;\s*\n?\s*var module/, '不应重复包裹');
