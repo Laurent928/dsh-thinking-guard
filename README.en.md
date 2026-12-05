@@ -7,8 +7,8 @@
 </h2>
 
 <p align="center">
-  Unzip, then: <code>install.cmd</code> on Windows　·　<code>./install.sh</code> on macOS / Linux<br>
-  <sub>No Node, no Git, no pnpm, no terminal needed beyond that.</sub>
+  Unzip, then: <code>install.cmd</code> on Windows　·　<code>bash install.sh</code> on macOS / Linux<br>
+  <sub>The Windows path needs no Node, Git, pnpm or terminal (the macOS / Linux path needs Node.js + pnpm).</sub>
 </p>
 
 <p align="center">

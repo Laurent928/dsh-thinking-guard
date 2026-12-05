@@ -7,8 +7,8 @@
 </h2>
 
 <p align="center">
-  解压后：Windows 双击 <code>install.cmd</code>　·　macOS / Linux 跑 <code>./install.sh</code><br>
-  <sub>不用装 Node、不用 Git、不用 pnpm、不用碰命令行</sub>
+  解压后：Windows 双击 <code>install.cmd</code>　·　macOS / Linux 跑 <code>bash install.sh</code><br>
+  <sub>Windows 那条路不用装 Node、不用 Git、不用 pnpm、不用碰命令行（macOS / Linux 那条要 Node.js + pnpm）</sub>
 </p>
 
 <p align="center">
