@@ -68,8 +68,6 @@ export const DEFAULTS = {
    * 空字符串 = 不注册这一段。
    */
   promptText: '思考里禁止写「做。」「好。」「写。」这三个词——它们没有宾语，停在上面就会一直写下一条空话。\n要动手时，思考的最后一行直接写成：调用 <工具名>，参数 <要传的值>。写完就停，立刻调用。',
-  /** 退化后下一步的 maxTokens 上限；**默认 0 = 不收紧**（阿丞否过压预算伤质量，2026-11-23 撤掉）。 */
-  degradedMaxTokens: 0,
   /** 强度 >=4 时，连续命中几次熔断本轮；0 = 不熔断。 */
   fuseAfter: 3,
   /** 强度 >=3 时是否挂 stop 序列。 */
@@ -457,6 +455,10 @@ export function scrubCacheStats() {
   };
 }
 
+function englishPlaceholderWord(line) {
+  return MARK_LINE_EN.exec(line.trim())?.[1].toLowerCase();
+}
+
 /**
  * 把一段思考里的占位行整行剔掉，正文一字不动。
  *
@@ -481,15 +483,59 @@ export function stripPlaceholderLines(text) {
 
   const lines = source.split('\n');
   const mask = protectMask(lines);
+
+  // 先扫候选，再按「连续串是否退化」决定英文行删不删。中文行保持原行为：直接删。
+  //
+  // 为什么不再逐行删（2026-12-05 用 211 个真实会话、19,613 个推理块验证）：
+  // 整行英文占位词命中 301 次，其中 283 次是**孤立**的（前后是空行）——那是模型换段落的
+  // 节奏，不是空转。逐行删等于把正常节奏当病治。
+  // 而真正的英文空转是**交替**的（session-4245：Done./Hmm./Done./Hmm. 连着十几行），
+  // 所以只看「同一个词紧邻」同样会一条都抓不到。
+  // 判据改成两条取或：同词紧邻，或相邻词对重复 ≥3 次（交替天生动不动就满足这条）；
+  // 八行状态序列每对只出现一次，两条都不满足，原样保留。
+  const candidates = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (mask[i]) continue;
+    const trimmed = lines[i].trim();
+    if (trimmed && isPlaceholderLine(trimmed)) candidates.push(i);
+  }
+
+  const drop = new Set();
+  let cursor = 0;
+  while (cursor < candidates.length) {
+    let end = cursor;
+    while (end + 1 < candidates.length && candidates[end + 1] === candidates[end] + 1) end += 1;
+    const run = candidates.slice(cursor, end + 1);
+    cursor = end + 1;
+
+    // 中文行记为 null：它们不参与退化判定，但一律删（原行为）。
+    const words = run.map((index) => {
+      const match = MARK_LINE_EN.exec(lines[index].trim());
+      return match ? match[1].toLowerCase() : null;
+    });
+    const sameWordAdjacent = words.some((word, index) => word !== null && word === words[index - 1]);
+    let pairedRepeat = false;
+    if (!sameWordAdjacent) {
+      const pairs = new Map();
+      for (let j = 1; j < words.length; j++) {
+        const key = words[j - 1] + '|' + words[j];
+        const count = (pairs.get(key) ?? 0) + 1;
+        pairs.set(key, count);
+        if (count >= 3) { pairedRepeat = true; break; }
+      }
+    }
+    const degenerate = run.length >= 2 && (sameWordAdjacent || pairedRepeat);
+
+    for (let j = 0; j < run.length; j++) {
+      if (words[j] === null || degenerate) drop.add(run[j]);
+    }
+  }
+
   const kept = [];
   let dropped = 0;
   for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    if (!mask[i]) {
-      const trimmed = raw.trim();
-      if (trimmed && isPlaceholderLine(trimmed)) { dropped += 1; continue; }
-    }
-    kept.push(raw);                       // 原样保留，一个字节都不改
+    if (drop.has(i)) { dropped += 1; continue; }
+    kept.push(lines[i]);                  // 原样保留，一个字节都不改
   }
 
   const result = dropped === 0 ? { text: source, dropped: 0 } : { text: kept.join('\n'), dropped };
@@ -546,9 +592,26 @@ export function scrubDegenerateReasoning(messages, cfg) {
       removed += 1;
       return { ...block, text: '（上一段思考陷入重复 ' + metrics.markRun + ' 行，已省略）' };
     });
-    return touched ? { ...message, content } : message;
+    return touched ? detachReplay({ ...message, content }) : message;
   });
   return { messages: removed + stripped > 0 ? next : messages, removed, stripped };
+}
+
+/**
+ * 剥过推理的消息不能再带着旧的 `replayState`。
+ *
+ * `replayState` 里存的是 DeepSeek Messages 的块签名，签名对的是**原文**。
+ * 文本被改了、签名没改，服务端就会收到一对对不上的值：要么拒，要么按旧签名算缓存。
+ * 官方 `forAdapter()` 处理历史路由变化时用的是同一招——丢掉 `replayState`，
+ * 只保留 `kind/provider/model` 和 content（`dsh-llm/lib/index.js` 的 `forAdapter`）。
+ *
+ * 没改过的消息一律原样返回，不要把签名白扔掉（那样会让整段历史失去前缀缓存）。
+ */
+function detachReplay(message) {
+  const source = message?.source;
+  if (!source || typeof source !== 'object' || source.replayState === undefined) return message;
+  const { replayState: _dropped, ...rest } = source;
+  return { ...message, source: rest };
 }
 
 /** 无宾语的执行意图词，整行只有它自己。 */
@@ -557,8 +620,7 @@ const MARK_LINE = /^[（(]?(做|好|写|输出|调用|执行|看|停|嗯|走|来
 /**
  * 英文的同一类占位行：`OK.` `Go.` `Hmm.` `Next.`。
  *
- * 2026-11-30 补。之前只有中文词表，后果是**英文思考的历史剥离一个字都剥不掉**——
- * `MARK_LINE` 是 scrub 和密度判据唯一的入口，英文用户装上等于半个瞎的。
+ * 流内密度仍按词表计数；历史剥离另要求相邻行重复同一个英文词。
  *
  * 词表刻意收窄：`well` / `so` / `now` / `yes` / `no` 这类在正常英文推理里太常见，
  * 放进去会把正常思考也剥了。宁可少剥，不要剥错。
@@ -781,7 +843,6 @@ export function apply(ctx, config = {}) {
   const cfg = { ...DEFAULTS, ...config };
   const file = `${dshHome()}/thinking-guard.json`;
   const hits = new Map();
-  const budgetLeft = new Map();
   /** 被掐断过的会话：sid -> { run, chars }，下一步给一次提示后清掉。 */
   const killedSessions = new Map();
   /** 连续被掐次数：sid -> n。用来在死循环出现前自己踩刹车。 */
@@ -892,12 +953,12 @@ export function apply(ctx, config = {}) {
       out.stop = merged.slice(0, 16);
     }
 
-    const left = budgetLeft.get(sid) ?? 0;
-    if (left > 0 && cfg.degradedMaxTokens > 0) {
-      if (out.maxTokens === undefined || out.maxTokens > cfg.degradedMaxTokens) out.maxTokens = cfg.degradedMaxTokens;
-      budgetLeft.set(sid, left - 1);
-      log(`预算收紧 maxTokens=${cfg.degradedMaxTokens}（剩 ${left - 1} 步）`);
-    }
+    // 曾有一档「命中后退化，下一步把 maxTokens 压到 degradedMaxTokens」的止血动作。
+    // 2026-12-05 整条删除，三个理由：
+    //   ① 压 maxTokens 会掉质量，阿丞两次否掉过（2026-11-24）；
+    //   ② 收紧值一旦写进 request/header 就被 prepareRequest() 继承，
+    //      清待用预算撤不回头部 —— 会造成「关了还一直 4000」的永久污染；
+    //   ③ 它默认就是 0（关着），删掉不影响任何现有行为。
     return out;
   });
 
@@ -946,9 +1007,6 @@ export function apply(ctx, config = {}) {
     const streak = (hits.get(sid) ?? 0) + 1;
     hits.set(sid, streak);
     log(`命中 ${streak} markRun=${metrics.markRun} lines=${metrics.lines} uniq=${metrics.uniq.toFixed(2)} level=${level}`);
-
-    // 档位 2 起：命中后退化，下一步收紧 maxTokens（3 档递进里的第二档）
-    if (tier >= 2 && cfg.degradedMaxTokens > 0) budgetLeft.set(sid, 1);
 
     if (level >= 4 && cfg.fuseAfter > 0 && streak >= cfg.fuseAfter) {
       hits.delete(sid);

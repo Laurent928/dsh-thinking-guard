@@ -104,33 +104,19 @@ test('强度 2：只提醒不掐断；模板变量被替换', async () => {
 
 test('正常块在强度 4 下也不触发', async () => {
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 4, noticeText: 'x', degradedMaxTokens: 4000, fuseAfter: 1 });
+  apply(ctx, { adaptiveEnabled: false, level: 4, noticeText: 'x', fuseAfter: 1 });
   const decision = await waterfall(ctx, 'agent/pre-step', blockOf(CLEAN), { kind: 'enter', messages: [] });
   assert.equal(decision.messages.length, 0);
 });
 
 test('强度 4：连击到阈值熔断，中间夹正常块会清零', async () => {
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 4, noticeText: '', fuseAfter: 2, degradedMaxTokens: 4000 });
+  apply(ctx, { adaptiveEnabled: false, level: 4, noticeText: '', fuseAfter: 2 });
   const feed = (text) => waterfall(ctx, 'agent/pre-step', blockOf(text), { kind: 'enter', messages: [] });
   await feed(LOOP);
   await feed(CLEAN);
   await feed(LOOP);
   await assert.rejects(() => feed(LOOP), /熔断/);
-});
-
-test('强度 4：退化后下一步收紧预算，再下一步恢复', async () => {
-  const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 4, noticeText: '', fuseAfter: 0, degradedMaxTokens: 4000 });
-  // 和真实一致：pre-step 与 agent/request 的 payload 都带同一个 agent 身份
-  const reqPayload = { agent: { session: { id: 'sess-a' } } };
-  let out = await waterfall(ctx, 'agent/request', reqPayload, { provider: 'p', model: 'm', maxTokens: 256000 });
-  assert.equal(out.maxTokens, 256000);
-  await waterfall(ctx, 'agent/pre-step', blockOf(LOOP), { kind: 'enter', messages: [] });
-  out = await waterfall(ctx, 'agent/request', reqPayload, { provider: 'p', model: 'm', maxTokens: 256000 });
-  assert.equal(out.maxTokens, 4000);
-  out = await waterfall(ctx, 'agent/request', reqPayload, { provider: 'p', model: 'm', maxTokens: 256000 });
-  assert.equal(out.maxTokens, 256000);
 });
 
 test('状态文件：按会话隔离、能读回、坏文件不炸', () => {
@@ -532,25 +518,11 @@ test('快速续轮：伪造一个只读工具调用，把 finish 改成 tool-cal
   assert.ok(out.length < 30, `应提前结束，实际产出 ${out.length}`);
 });
 
-test('档位 2（限流）：命中退化后下一步 maxTokens 压到 4000，只压一步', async () => {
-  const file = path.join(HOME, 'thinking-guard.json');
-  writeSessionLevel(file, 'sess-a', 2);
-  const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 2, noticeText: '', degradedMaxTokens: 4000, fuseAfter: 0 });
-  const reqPayload = { agent: { session: { id: 'sess-a' } } };
-  const ask = () => waterfall(ctx, 'agent/request', reqPayload, { provider: 'p', model: 'm', maxTokens: 256000 });
-
-  assert.equal((await ask()).maxTokens, 256000, '没命中前不该压');
-  await waterfall(ctx, 'agent/pre-step', blockOf(LOOP), { kind: 'enter', messages: [] });
-  assert.equal((await ask()).maxTokens, 4000, '档位 2 命中后下一步应压到 4000');
-  assert.equal((await ask()).maxTokens, 256000, '只压一步，随后恢复');
-});
-
 test('档位 1（提示）：命中退化也不改预算', async () => {
   const file = path.join(HOME, 'thinking-guard.json');
   writeSessionLevel(file, 'sess-a', 1);
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 1, noticeText: '', degradedMaxTokens: 4000, fuseAfter: 0 });
+  apply(ctx, { adaptiveEnabled: false, level: 1, noticeText: '', fuseAfter: 0 });
   const reqPayload = { agent: { session: { id: 'sess-a' } } };
   await waterfall(ctx, 'agent/pre-step', blockOf(LOOP), { kind: 'enter', messages: [] });
   const out = await waterfall(ctx, 'agent/request', reqPayload, { provider: 'p', model: 'm', maxTokens: 256000 });
@@ -580,6 +552,44 @@ test('历史消毒：把退化的 reasoning 换成短句，正文和工具调用
   assert.equal(cleaned[1].text, '好的，我来看看。', '正文原样');
   assert.equal(cleaned[2].name, 'read', '工具调用原样');
   assert.equal(messages[1].content[0].text, degenerate, '原数组未被就地修改');
+});
+
+test('历史消毒：剥过的消息要摘掉旧 replayState（签名对的是原文）', async () => {
+  const { scrubDegenerateReasoning } = await import('../src/index.js');
+  const cfg = { minLines: 10, maxRun: 25, looseRun: 15, looseUniq: 0.4 };
+  const degenerate = '做。\n'.repeat(60);
+  const replay = {
+    response: { kind: 'deepseek-messages', version: 1, model: 'deepseek-reasoner' },
+    blocks: [{ type: 'reasoning', signature: 'sig-abc' }],
+  };
+  const messages = [{
+    role: 'assistant',
+    content: [{ type: 'reasoning', text: degenerate }],
+    source: { kind: 'model', provider: 'deepseek', model: 'deepseek-reasoner', replayState: replay },
+  }];
+  const out = scrubDegenerateReasoning(messages, cfg);
+  assert.equal(out.removed, 1, '应清掉一段');
+  assert.equal(out.messages[0].source.replayState, undefined, '剥过的消息不能带着旧签名发给服务端');
+  assert.equal(out.messages[0].source.provider, 'deepseek', 'provider 要留着');
+  assert.equal(out.messages[0].source.model, 'deepseek-reasoner', 'model 要留着');
+  assert.equal(out.messages[0].source.kind, 'model', 'source.kind 要留着');
+  assert.equal(messages[0].source.replayState, replay, '原数组里的签名一点都不动');
+});
+
+test('历史消毒：没剥的消息保留 replayState（别白扔前缀缓存）', async () => {
+  const { scrubDegenerateReasoning } = await import('../src/index.js');
+  const cfg = { minLines: 10, maxRun: 25, looseRun: 15, looseUniq: 0.4 };
+  const normal = '先看 docs 目录，然后 grep 一下关键词。\n' + '再确认入口文件在哪。\n'.repeat(12);
+  const replay = { response: {}, blocks: [] };
+  const messages = [{
+    role: 'assistant',
+    content: [{ type: 'reasoning', text: normal }],
+    source: { kind: 'model', provider: 'deepseek', model: 'deepseek-reasoner', replayState: replay },
+  }];
+  const out = scrubDegenerateReasoning(messages, cfg);
+  assert.equal(out.removed, 0, '正常思考不该被清');
+  assert.equal(out.messages, messages, '没命中就原样返回同一个引用');
+  assert.equal(out.messages[0].source.replayState, replay, '没剥的消息签名别动');
 });
 
 test('历史消毒：正常思考不动', async () => {
