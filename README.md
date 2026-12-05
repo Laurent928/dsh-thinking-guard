@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>⚠️ npm 上的 <code>dsh-thinking-guard</code> <b>不是本项目</b>（那是另一位作者的同生态插件）。本项目目前只从上面的 zip 安装。</sub>
+  <sub>已在 npm：<code>@laurent928/dsh-thinking-guard</code>　·　注意裸名 <code>dsh-thinking-guard</code> <b>不是本项目</b>（那是另一位作者的同生态插件）</sub>
 </p>
 
 <p align="center">
@@ -189,7 +189,23 @@
 
 ## 🚀 安装
 
-**一键装**（不需要懂命令行）：
+### 方式一：npm（推荐，`dsh` 用户）
+
+```bash
+dsh plugin --profile desktop add @laurent928/dsh-thinking-guard
+```
+
+或者在桌面版里走 **设置 → 插件 → 从 npm 安装**，填：
+
+```
+@laurent928/dsh-thinking-guard
+```
+
+装完重启 DSH。
+
+> 裸名 `dsh-thinking-guard` 是另一位作者的同生态插件，**不是本项目**。请认准 `@laurent928/` 前缀。
+
+### 方式二：ZIP 一键装（不需要懂命令行）
 
 1. 右上角 **Code → Download ZIP**，解压到**长期存放的位置**（以后不能删、不能挪）
 2. Windows 双击 `install.cmd`；macOS / Linux 跑 `bash install.sh`

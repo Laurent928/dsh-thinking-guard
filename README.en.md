@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <sub>⚠️ The <code>dsh-thinking-guard</code> package on npm is <b>not this project</b> — it belongs to a different author's guard for the same ecosystem. For now this project installs only from the zip above.</sub>
+  <sub>On npm: <code>@laurent928/dsh-thinking-guard</code>　·　note the bare name <code>dsh-thinking-guard</code> is <b>not this project</b> (it belongs to a different author's guard for the same ecosystem)</sub>
 </p>
 
 <p align="center">
@@ -197,7 +197,23 @@ Two more guards, also not on the glyph:
 
 ## 🚀 Install
 
-**One click** (no command line):
+### Option 1: npm (recommended if you already use `dsh`)
+
+```bash
+dsh plugin --profile desktop add @laurent928/dsh-thinking-guard
+```
+
+Or in the desktop app: **Settings → Plugins → install from npm**, and enter:
+
+```
+@laurent928/dsh-thinking-guard
+```
+
+Restart DSH afterwards.
+
+> The bare name `dsh-thinking-guard` is a different author's guard for the same ecosystem — **not this project**. Look for the `@laurent928/` prefix.
+
+### Option 2: ZIP, one click (no command line)
 
 1. **Code → Download ZIP**, and unzip it somewhere you will keep — the plugin loads from that folder, so do not delete or move it later
 2. **Windows: just double-click `install.cmd`** — it uses the built-in PowerShell, so no Git, no Node.js and no pnpm are needed
