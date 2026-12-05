@@ -19,6 +19,7 @@ import { isLoopback, readJson, sendJson } from './route.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dshHome, clearSessionLevel, effectiveLevel, effectiveTier, normalizeId, readGlobal, readSwitch, readGlobalTier, writeGlobal, writeGlobalTier, writeSessionLevel, writeSessionTier, writeSwitch } from './state.js';
+import { installHistoryScrub } from './history-scrub.js';
 import { adaptiveDecision, lockSession, noteStep, readAdaptive } from './adaptive.js';
 
 /** Cordis 插件名。 */
@@ -229,11 +230,6 @@ export const DEFAULTS = {
   scrubMode: 'strip',
   /** strip 模式下，一块里至少要剔掉这么多行才动手。 */
   scrubStripMinDropped: 5,
-  /**
-   * 改过的 messages 怎么送出去：redispatch = 克隆一个新 options 重新发起请求（能绕开深冻结）；
-   * inplace = 原地改 options.messages（options 冻结时会抛错，只留作对照）。
-   */
-  scrubStrategy: 'redispatch',
   /** 被掐断后，下一步给模型的一句提示（空字符串 = 不提示）。 */
   afterKillText: '你上一步的思考因为{reason}被截断了，那条思路没走完。别重新推一遍，直接做你上一步已经决定的事。',
   /**
@@ -277,9 +273,6 @@ export const DEFAULTS = {
  * @param cfg - 判据配置。
  * @returns 改后的新数组与被清掉的块数。
  */
-/** 历史消毒里「转发」用的记号：打过标就不重复消毒，避免无限重发。 */
-const SCRUB_MARK = Symbol.for('dsh.thinking-guard.scrubbed');
-
 /** 一行是不是纯占位（「做。」「好。」「嗯。」这类没有宾语的过渡行；英文对应 OK. / Go. / Hmm.）。 */
 export function isPlaceholderLine(line) {
   const text = String(line).trim();
@@ -921,6 +914,11 @@ export function apply(ctx, config = {}) {
   const levelFor = (sid) => effectiveLevel(file, sid, cfg.level).level;
   /** 颜色这一维：有没有在整理历史。 */
   const cleanFor = (sid) => levelFor(sid) >= 1;
+  const historyScrub = installHistoryScrub(ctx, {
+    enabled: sid => cleanFor(sid) && (readSwitch('scrub') ?? cfg.scrubDegenerateHistory),
+    scrub: messages => scrubDegenerateReasoning(messages, cfg),
+    trace,
+  });
   /** 形状这一维：打断得多狠（颜色关掉时也要能记住 1..3）。 */
   const tierFor = (sid) => {
     const lv = levelFor(sid);
@@ -942,6 +940,7 @@ export function apply(ctx, config = {}) {
   ctx.on('agent/request', async (request, next) => {
     const proposed = await next();
     if (!proposed) return proposed;
+    historyScrub.beforeRequest(request);
     const sid = request?.agent?.session?.id ?? 'global';
     const level = levelFor(sid);
     const out = { ...proposed };
@@ -964,6 +963,7 @@ export function apply(ctx, config = {}) {
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next();
+    historyScrub.afterPreStep(payload, decision);
     if (decision?.kind !== 'enter') return decision;
 
     const session = payload?.agent?.session;
@@ -1039,56 +1039,6 @@ export function apply(ctx, config = {}) {
       const sid0 = options?.sessionId ?? '(none)';
       const lv0 = levelFor(sid0);
       trace(`stream 进入 purpose=${options?.purpose ?? '-'} sid=${String(sid0).slice(0, 16)} level=${lv0}`);
-
-      // ⓪ 治本一步：把历史里已经退化的 reasoning 从这一轮的输入里改掉。
-      //    退化的思考会被逐轮回传，模型模仿自己 → 自我强化；不摘就会一直喂它垃圾。
-      //    options 是深冻结的，原地改会抛错（以前就是这么静默失效的）；
-      //    改成克隆一个新的 options 再从 this.streamWithRegistration 发起——
-      //    cordis 的 waterfall 会把回调绑到 LlmRuntime 上，所以这里的 this 就是它。
-      const scrubOn = readSwitch('scrub') ?? cfg.scrubDegenerateHistory;
-      // ⓪ 分两步：先纯计算（失败就退回原请求），再转发（一旦发起就不再回退）。
-      //    2026-11-25 外部评估：原来 yield* 包在 try 里，转发流中途抛错会被 catch 吞掉，
-      //    然后落回 next() 又跑一遍——上层收到两段输出，原异常丢失。
-      if (scrubOn && cleanFor(sid0) && options && typeof options === 'object' && !options[SCRUB_MARK]) {
-        let forwardedOptions = null;
-        let scrubStats = null;
-        try {
-          const before = options.messages;
-          const scrubbed = scrubDegenerateReasoning(before, cfg);
-          const changed = (scrubbed.removed > 0 || scrubbed.stripped > 0) && scrubbed.messages !== before;
-          if (!changed) {
-            trace('历史消毒：这一轮没有要清的退化块');
-          } else if (cfg.scrubStrategy === 'redispatch' && this && typeof this.streamWithRegistration === 'function') {
-            forwardedOptions = { ...options, messages: scrubbed.messages };
-            Object.defineProperty(forwardedOptions, SCRUB_MARK, { value: true });
-            scrubStats = scrubbed;
-          } else {
-            trace('历史消毒：没有可用的转发入口，本轮不改历史（原地写深冻结对象会抛，已弃用）');
-          }
-        } catch (error) {
-          trace('历史消毒准备失败，本轮走原请求 ' + String(error));
-          forwardedOptions = null;
-        }
-
-        if (forwardedOptions) {
-          // 从这里开始不许回退：请求可能已经发出去，重发会让上层收到两份流。
-          let stream;
-          try {
-            stream = this.streamWithRegistration(forwardedOptions);
-            if (stream && typeof stream.then === 'function') stream = await stream;
-          } catch (error) {
-            trace('历史消毒转发启动失败，错误原样交给宿主 ' + String(error));
-            throw error;
-          }
-          if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
-            throw new TypeError('thinking-guard: 转发拿到的不是异步可迭代的流');
-          }
-          trace('历史消毒（转发）：剔掉 ' + scrubStats.stripped + ' 行占位、省略 ' + scrubStats.removed + ' 段');
-          log('从上下文里剔掉 ' + scrubStats.stripped + ' 行占位、省略 ' + scrubStats.removed + ' 段退化思考');
-          yield* stream;
-          return;
-        }
-      }
 
       if (!cfg.streamKillEnabled) { trace('未启用，透传'); yield* next(); return; }
       const sid = options?.sessionId ?? 'global';
@@ -1611,6 +1561,7 @@ export function apply(ctx, config = {}) {
           if (body?.scope === 'global') {
             writeGlobal(file, level);
             writeGlobalTier(file, tier);
+            historyScrub.restoreDisabled();
             log(`档位 → 全局默认 ${level} / 形状 ${tier}（已清掉所有会话特例）`);
             return sendJson(res, 200, { ok: true, level, tier, scope: 'global', global: level, max: MAX_LEVEL });
           }
@@ -1621,6 +1572,7 @@ export function apply(ctx, config = {}) {
           if (level === inherited) {
             clearSessionLevel(file, sid);
             writeSessionTier(file, sid, tier);
+            historyScrub.restoreDisabled();
             log(`档位 → 会话 ${sid.slice(0, 8)} 回到默认颜色 ${level}，形状 ${tier}`);
             return sendJson(res, 200, {
               ok: true,
@@ -1632,6 +1584,7 @@ export function apply(ctx, config = {}) {
           }
           writeSessionLevel(file, sid, level);
           writeSessionTier(file, sid, tier);
+          historyScrub.restoreDisabled();
           log(`档位 → 会话 ${sid.slice(0, 8)} 颜色 ${level} / 形状 ${tier}`);
           return sendJson(res, 200, { ok: true, level, tier, scope: 'session', max: MAX_LEVEL });
         }

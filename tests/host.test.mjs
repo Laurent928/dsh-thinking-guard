@@ -921,93 +921,74 @@ test('占位行太少就不动手（别为两行折腾整个上下文）', async
   assert.equal(out.messages, messages, '没动手就返回同一个引用');
 });
 
-test('历史消毒用转发式：深冻结的 options 也能把改过的消息发出去', async () => {
-  const file = path.join(HOME, 'thinking-guard.json');
-  writeSessionLevel(file, 'scrub-forward', 1);
+function historyFixture(ctx, id) {
+  const text = ['先看 docs 目录。', '好。', '嗯。', '做。', '好。', '嗯。', '最后跑测试。'].join('\n');
+  const original = Object.freeze([{ role: 'assistant', content: Object.freeze([Object.freeze({ type: 'reasoning', text })]) }]);
+  Object.freeze(original[0]);
+  // Session.deriveMessages returns a fresh array over shared frozen messages.
+  const session = { id, deriveMessages: () => [...original] };
+  async function enter(turn) {
+    const payload = { agent: { session }, turn, step: 1, signal: new AbortController().signal };
+    await waterfall(ctx, 'agent/pre-step', payload, { kind: 'enter', messages: [] });
+    await waterfall(ctx, 'agent/request', payload, { provider: 'p', model: 'm' });
+    for (const listener of ctx.handlers.get('agent/assistant-stream')) {
+      listener({ agent: payload.agent, frame: { type: 'start', turn, step: 1 } });
+    }
+  }
+  return { session, enter, original, text };
+}
+
+test('历史剥离的结果进入深冻结请求，流只走一次', async () => {
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 1, scrubDegenerateHistory: true, scrubMode: 'strip', scrubStripMinDropped: 5 });
+  apply(ctx, { level: 1, adaptiveEnabled: false });
+  const { session, enter, original, text } = historyFixture(ctx, 'scrub-frozen');
+  await enter(1);
+  const options = Object.freeze({ sessionId: session.id, messages: Object.freeze(session.deriveMessages()) });
   const handler = ctx.handlers.get('llm/stream')[0];
+  const chunk = { type: 'reasoning-delta', text: 'ok' };
+  let calls = 0;
+  const out = await Array.fromAsync(handler(options, async function* () {
+    calls++;
+    assert.equal(options.messages[0].content[0].text, '先看 docs 目录。\n最后跑测试。');
+    yield chunk;
+  }));
 
-  const dirty = ['先看 docs 目录。', '好。', '再确认入口文件。', '嗯。', '做。', '然后 grep 关键词。', '好。', '嗯。', '好。', '做。', '最后跑测试。'].join('\n');
-  // 模拟真机：options 与 messages 都是深冻结的
-  const options = Object.freeze({
-    sessionId: 'scrub-forward',
-    messages: Object.freeze([Object.freeze({ role: 'assistant', content: Object.freeze([Object.freeze({ type: 'reasoning', text: dirty })]) })]),
-  });
-  const fakeRuntime = {
-    calls: [],
-    streamWithRegistration(opts) {
-      this.calls.push(opts);
-      return (async function* () { yield { type: 'reasoning-delta', text: 'ok' }; })();
-    },
-  };
-  const out = [];
-  for await (const c of handler.call(fakeRuntime, options, async function* () {})) out.push(c);
-
-  assert.equal(fakeRuntime.calls.length, 1, '应该用新 options 重新发起一次');
-  const forwarded = fakeRuntime.calls[0];
-  assert.notEqual(forwarded, options, '发出去的是克隆对象，不是冻结的原件');
-  assert.equal(forwarded.sessionId, 'scrub-forward', '其余字段照抄');
-  const text = forwarded.messages[0].content[0].text;
-  assert.ok(!text.includes('好。') && !text.includes('做。'), '占位行被剔掉');
-  assert.ok(text.includes('先看 docs 目录。'), '正文保留');
-  assert.equal(out.length, 1, '转发回来的流原样吐给上游');
-  assert.equal(options.messages.length, 1, '原件没被就地改');
+  assert.equal(calls, 1);
+  assert.deepEqual(out, [chunk]);
+  assert.equal(original[0].content[0].text, text);
 });
 
-test('转发流中途抛错不重发原请求（2026-11-25 外部评估 P0）', async () => {
-  const file = path.join(HOME, 'thinking-guard.json');
-  writeSessionLevel(file, 'scrub-throw', 1);
+test('流中途抛错时保留已出的帧，错误原样交给宿主', async () => {
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 1, scrubDegenerateHistory: true, scrubMode: 'strip', scrubStripMinDropped: 5 });
+  apply(ctx, { level: 1, adaptiveEnabled: false });
   const handler = ctx.handlers.get('llm/stream')[0];
-
-  const dirty = ['内容一。', '好。', '内容二。', '嗯。', '做。', '内容三。', '好。', '嗯。', '好。', '做。', '内容四。'].join('\n');
-  const options = Object.freeze({
-    sessionId: 'scrub-throw',
-    messages: Object.freeze([Object.freeze({ role: 'assistant', content: Object.freeze([Object.freeze({ type: 'reasoning', text: dirty })]) })]),
-  });
-  const fakeRuntime = {
-    calls: 0,
-    streamWithRegistration() {
-      this.calls += 1;
-      return (async function* () {
-        yield { type: 'reasoning-delta', text: '半截' };
-        throw new Error('adapter 炸了');
-      })();
-    },
-  };
-  let nextCalls = 0;
-  const next = async function* () { nextCalls += 1; yield { type: 'reasoning-delta', text: '原请求' }; };
-
+  const chunk = { type: 'reasoning-delta', text: '半截' };
+  const error = Error('adapter 炸了');
+  let calls = 0;
   const seen = [];
   await assert.rejects(async () => {
-    for await (const c of handler.call(fakeRuntime, options, next)) seen.push(c);
-  }, /adapter 炸了/);
+    for await (const item of handler({ sessionId: 'scrub-throw' }, async function* () {
+      calls++;
+      yield chunk;
+      throw error;
+    })) seen.push(item);
+  }, thrown => thrown === error);
 
-  assert.equal(fakeRuntime.calls, 1, '转发只发起一次');
-  assert.equal(nextCalls, 0, '绝不能回头再跑原请求（那就是两份输出）');
-  assert.equal(seen.length, 1, '已经吐出去的那帧保留，但不会再来一份');
+  assert.equal(calls, 1);
+  assert.deepEqual(seen, [chunk]);
 });
 
-test('转发入口同步抛错时也不回退原请求', async () => {
-  const file = path.join(HOME, 'thinking-guard.json');
-  writeSessionLevel(file, 'scrub-throw2', 1);
+test('流入口同步抛错时不再调用 next', async () => {
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 1, scrubDegenerateHistory: true, scrubMode: 'strip', scrubStripMinDropped: 5 });
+  apply(ctx, { level: 1, adaptiveEnabled: false });
   const handler = ctx.handlers.get('llm/stream')[0];
-
-  const dirty = ['内容一。', '好。', '内容二。', '嗯。', '做。', '内容三。', '好。', '嗯。', '好。', '做。', '内容四。'].join('\n');
-  const options = Object.freeze({ sessionId: 'scrub-throw2', messages: [{ role: 'assistant', content: [{ type: 'reasoning', text: dirty }] }] });
-  const fakeRuntime = { calls: 0, streamWithRegistration() { this.calls += 1; throw new Error('入口炸了'); } };
-  let nextCalls = 0;
-  const next = async function* () { nextCalls += 1; yield { type: 'reasoning-delta', text: '原请求' }; };
-
-  await assert.rejects(async () => {
-    for await (const _ of handler.call(fakeRuntime, options, next)) void _;
-  }, /入口炸了/);
-  assert.equal(fakeRuntime.calls, 1);
-  assert.equal(nextCalls, 0, '启动阶段的错误也要抛给宿主，不许重发');
+  const error = Error('入口炸了');
+  let calls = 0;
+  await assert.rejects(Array.fromAsync(handler({ sessionId: 'scrub-throw2' }, () => {
+    calls++;
+    throw error;
+  })), thrown => thrown === error);
+  assert.equal(calls, 1);
 });
 
 test('工具表里没有 get_goal 时不做快断（2026-11-25 外部评估 P1）', async () => {
@@ -1025,45 +1006,39 @@ test('工具表里没有 get_goal 时不做快断（2026-11-25 外部评估 P1�
   assert.ok(!out.some((c) => c.type === 'tool-call-delta'), '不该伪造任何工具调用');
 });
 
-test('转发过的新 options 不会二次消毒（防无限重发）', async () => {
-  const file = path.join(HOME, 'thinking-guard.json');
-  writeSessionLevel(file, 'scrub-once', 1);
+test('同一条原始消息重复派生时复用剥过的副本', async () => {
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 1, scrubDegenerateHistory: true, scrubMode: 'strip', scrubStripMinDropped: 5 });
-  const handler = ctx.handlers.get('llm/stream')[0];
-  const dirty = ['内容一。', '好。', '内容二。', '嗯。', '做。', '内容三。', '好。', '嗯。', '好。', '做。', '内容四。'].join('\n');
-  const fakeRuntime = {
-    calls: [],
-    streamWithRegistration(opts) { this.calls.push(opts); return (async function* () {})(); },
-  };
-  const options = Object.freeze({ sessionId: 'scrub-once', messages: [{ role: 'assistant', content: [{ type: 'reasoning', text: dirty }] }] });
-  for await (const c of handler.call(fakeRuntime, options, async function* () {})) void c;
-  const forwarded = fakeRuntime.calls[0];
-  for await (const c of handler.call(fakeRuntime, forwarded, async function* () {})) void c;
-  assert.equal(fakeRuntime.calls.length, 1, '第二遍不该再发起');
+  apply(ctx, { level: 1, adaptiveEnabled: false });
+  const { session, enter, original } = historyFixture(ctx, 'scrub-once');
+  await enter(1);
+  const first = session.deriveMessages();
+  const second = session.deriveMessages();
+
+  assert.notEqual(first, second);
+  assert.notEqual(first[0], original[0]);
+  assert.equal(first[0], second[0]);
 });
 
-test('运行时开关：scrub=false 这一轮就不消毒，拨回来立刻恢复', async () => {
+test('运行时开关：scrub=false 恢复原方法，拨回来下一步恢复剥离', async () => {
   const { writeSwitch, readSwitch } = await import('../src/state.js');
-  const file = path.join(HOME, 'thinking-guard.json');
-  writeSessionLevel(file, 'scrub-switch', 1);
   const ctx = makeCtx();
-  apply(ctx, { adaptiveEnabled: false, level: 1, scrubDegenerateHistory: true, scrubMode: 'strip', scrubStripMinDropped: 5 });
-  const handler = ctx.handlers.get('llm/stream')[0];
-  const dirty = ['内容一。', '好。', '内容二。', '嗯。', '做。', '内容三。', '好。', '嗯。', '好。', '做。', '内容四。'].join('\n');
-  const options = () => ({ sessionId: 'scrub-switch', messages: [{ role: 'assistant', content: [{ type: 'reasoning', text: dirty }] }] });
+  apply(ctx, { level: 1, adaptiveEnabled: false });
+  const { session, enter, original } = historyFixture(ctx, 'scrub-switch');
+  const originalMethod = session.deriveMessages;
+  try {
+    await enter(1);
+    assert.notEqual(session.deriveMessages, originalMethod);
+    writeSwitch('scrub', false);
+    assert.equal(readSwitch('scrub'), false);
+    await enter(2);
+    assert.equal(session.deriveMessages, originalMethod);
+    assert.equal(session.deriveMessages()[0], original[0]);
 
-  writeSwitch('scrub', false);
-  assert.equal(readSwitch('scrub'), false, '开关能读回');
-  const offRuntime = { calls: [], streamWithRegistration(opts) { this.calls.push(opts); return (async function* () {})(); } };
-  for await (const c of handler.call(offRuntime, options(), async function* () {})) void c;
-  assert.equal(offRuntime.calls.length, 0, '关掉就不该转发');
-  assert.equal(ctx.logs.filter((l) => l.includes('历史消毒') && l.includes('转发')).length, 0);
-
-  writeSwitch('scrub', true);
-  const onRuntime = { calls: [], streamWithRegistration(opts) { this.calls.push(opts); return (async function* () {})(); } };
-  for await (const c of handler.call(onRuntime, options(), async function* () {})) void c;
-  assert.equal(onRuntime.calls.length, 1, '拨回来就该转发');
-
-  writeSwitch('scrub', true); // 收尾，别污染后面的用例
+    writeSwitch('scrub', true);
+    await enter(3);
+    assert.notEqual(session.deriveMessages, originalMethod);
+    assert.equal(session.deriveMessages()[0].content[0].text, '先看 docs 目录。\n最后跑测试。');
+  } finally {
+    writeSwitch('scrub', true);
+  }
 });
