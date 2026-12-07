@@ -1,6 +1,6 @@
 {
   "name": "@laurent928/dsh-thinking-guard",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Reasoning-loop guard: strips the placeholder lines (做。/好。) that models fall into inside the thinking channel, keeps every real sentence, and only cuts a genuine loop.",
   "type": "module",
   "license": "MIT",
@@ -24,11 +24,25 @@
     "src/",
     "lib/",
     "scripts/",
+    "assets/head/",
+    "assets/head2en/",
+    "assets/promo-readme-zh.svg",
+    "assets/promo-readme-en.svg",
+    "assets/strip-keep.svg",
+    "assets/strip-keep-en.svg",
+    "assets/tier-switch.svg",
+    "assets/tier-switch-en.svg",
+    "assets/loop2-en.svg",
+    "docs/",
     "cordis.patch.yml",
     "dsh.plugin.json",
     "README.md",
     "README.en.md",
-    "LICENSE"
+    "CHANGELOG.md",
+    "LICENSE",
+    "install.cmd",
+    "install.ps1",
+    "install.sh"
   ],
   "dsh": {
     "bundle": {

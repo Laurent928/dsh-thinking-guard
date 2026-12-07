@@ -86,10 +86,28 @@ check('打包清单包含关键文件', () => {
     'src/index.js',
     'src/history-scrub.js',
     'lib/client.js',
+    'scripts/repair-session.mjs',
+    // 2026-12-07：这些以前没进包，npm 页面上的 README 图片和链接全是断的
+    'CHANGELOG.md',
+    'assets/promo-readme-zh.svg',
+    'assets/head/glyph.svg',
+    'docs/semantic-samples.md',
+    'install.cmd',
+    'install.sh',
   ];
   const missing = required.filter((f) => !files.has(f));
   if (missing.length > 0) {
     throw new Error('包会漏掉这些文件：' + missing.join(', '));
+  }
+  // README 里引用的每个 assets/ 文件都必须在包里，否则 npm 页面上是断图
+  const broken = [];
+  for (const readme of ['README.md', 'README.en.md']) {
+    for (const match of read(readme).matchAll(/assets\/[A-Za-z0-9_./-]+/g)) {
+      if (!files.has(match[0])) broken.push(`${readme} → ${match[0]}`);
+    }
+  }
+  if (broken.length > 0) {
+    throw new Error('README 引用的图片不在包里：\n' + broken.map((l) => '      ' + l).join('\n'));
   }
   return `${info.files.length} 个文件 / ${(info.size / 1024).toFixed(1)} kB`;
 });
@@ -112,6 +130,27 @@ check('CHANGELOG 有当前版本一节', () => {
     throw new Error(`CHANGELOG.md 里没有 [${version}] 这一节`);
   }
   return `[${version}]`;
+});
+
+// ⑥ 测试必须全过：2.4.0 发布时 client 的改名用例还是红的，闸门没拦住
+check('测试全过', () => {
+  const out = execSync('node --test', {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const pass = /ℹ pass (\d+)/.exec(out)?.[1];
+  const fail = /ℹ fail (\d+)/.exec(out)?.[1];
+  if (fail !== '0') throw new Error(`有 ${fail ?? '?'} 个测试没过（pass=${pass ?? '?'}）`);
+  return `${pass} 通过 / 0 失败`;
+});
+
+// ⑦ install.sh 在 git 里必须有执行位：ZIP 里曾经是 644，macOS/Linux 首页入口打不开
+check('install.sh 带执行位', () => {
+  const line = run('git', ['ls-files', '-s', 'install.sh']).trim();
+  const mode = line.split(/\s+/)[0];
+  if (mode !== '100755') throw new Error(`git 里的模式是 ${mode || '(空)'}，应为 100755`);
+  return '100755';
 });
 
 // ---------- 输出 ----------

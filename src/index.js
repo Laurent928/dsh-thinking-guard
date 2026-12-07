@@ -219,6 +219,21 @@ export const DEFAULTS = {
   /** 诊断探针：把流内中间件的关键节点写进 $DSH_HOME/thinking-guard-trace.log。 */
   traceEnabled: true,
   /**
+   * 会话写入守卫：给进入这一步、却没带 id 的 user 消息补一个 id。
+   *
+   * 定义性约束：它管的不是本插件注入得对不对，而是**所有**往 decision.messages 里塞消息的
+   * 插件有没有把身份带上。DSH 写入时只跑 validateSessionEventData（不看消息 id），
+   * id 校验推迟到加载/恢复——所以缺 id 的消息不会当场报错，而是落盘后让整份会话在下次
+   * 打开时被判 corrupt。2026-12-02 一位真实用户的 7354 条会话就是这样损坏的。
+   *
+   * 为什么补在 pre-step 而不去包装 session.append：宿主里 user/message 只有四处写入口，
+   * 其中三处在 agent-loop，那一行 `session.append("user/message", message)` 直接吃
+   * decision.messages，而任何模块级消息在到达它之前必先过 pre-step。补在这里覆盖等价、
+   * 不碰宿主对象，也不用赌私有方法不被改名。
+   * 补过的都会写 trace、并在 /thinking-guard/state 里计数——兜底可以，静默不行。
+   */
+  idGuardEnabled: true,
+  /**
    * 历史消毒：发请求前把已经退化的 reasoning 从 messages 里换成一句短的。
    *
    * 退化的思考会被逐轮回传进后续每轮输入（DSH 官方 Discussion #7270 实测），
@@ -881,6 +896,21 @@ export function apply(ctx, config = {}) {
    */
   const buildUserMessage = (input) => ({ ...input, role: 'user', id: randomUUID() });
   /**
+   * 注入前的最后一道自检：id 缺失就当场失败，绝不写进会话。
+   *
+   * 为什么不靠 buildUserMessage 兜住：它确实总会带 id，但注入点写成手搓的对象字面量时，
+   * 一个手滑就绕过了它——2026-12-02 的事故正是这么来的（那两处从 0.1.0 起就没带 id）。
+   * 抛错让这一步直接失败，代价是一轮；收益是整份会话不被封死。
+   * @param message - 已构造好的注入消息。
+   * @returns 同一条消息。
+   */
+  const injectable = (message) => {
+    if (typeof message?.id !== 'string' || message.id === '') {
+      throw new Error(`[${name}] 注入消息缺少 id：写进会话会让整份历史在加载时被判 corrupt`);
+    }
+    return message;
+  };
+  /**
    * 运行时测试钩子（不落盘，重启即失效）：通过 /thinking-guard/state 的 POST 打开，
    * 用来**主动制造一次掐断**——不然这条路径永远等不到真实触发就无法验证。
    * 形状：{ killRun?, minChars?, forceChars? }
@@ -914,11 +944,55 @@ export function apply(ctx, config = {}) {
   const levelFor = (sid) => effectiveLevel(file, sid, cfg.level).level;
   /** 颜色这一维：有没有在整理历史。 */
   const cleanFor = (sid) => levelFor(sid) >= 1;
+  /** 历史剥离的诊断：最近在哪些轮削过什么（trace 里也有一份，这里给 /state 看）。 */
+  const scrubRecent = [];
   const historyScrub = installHistoryScrub(ctx, {
     enabled: sid => cleanFor(sid) && (readSwitch('scrub') ?? cfg.scrubDegenerateHistory),
     scrub: messages => scrubDegenerateReasoning(messages, cfg),
     trace,
+    onScrub: (info) => {
+      scrubRecent.push(info);
+      if (scrubRecent.length > 50) scrubRecent.shift();
+    },
   });
+
+  // 会话写入守卫（见 DEFAULTS.idGuardEnabled 的说明）。
+  // 只补缺的 id，不碰已有的；补一次记一次，最近的留在内存里给 /state 看。
+  const idGuardRecent = [];
+  const idGuardBySession = new Map();
+  const idGuardSummary = (sid) => {
+    let total = 0;
+    for (const count of idGuardBySession.values()) total += count;
+    const key = sid === undefined || sid === null ? '' : normalizeId(String(sid));
+    return {
+      enabled: cfg.idGuardEnabled !== false,
+      total,
+      sessions: idGuardBySession.size,
+      sessionId: key || null,
+      sessionCount: key ? (idGuardBySession.get(key) ?? 0) : null,
+      recent: idGuardRecent.slice(-10),
+    };
+  };
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next();
+    if (cfg.idGuardEnabled === false) return decision;
+    if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
+    let patched = null;
+    for (let index = 0; index < decision.messages.length; index += 1) {
+      const message = decision.messages[index];
+      if (typeof message !== 'object' || message === null || Array.isArray(message)) continue;
+      if (typeof message.id === 'string' && message.id.length > 0) continue;
+      const source = typeof message.source?.kind === 'string' ? message.source.kind : '(no source)';
+      const sid = normalizeId(payload?.agent?.session?.id ?? '') || 'global';
+      if (patched === null) patched = decision.messages.slice();
+      patched[index] = { ...message, id: randomUUID() };
+      idGuardBySession.set(sid, (idGuardBySession.get(sid) ?? 0) + 1);
+      idGuardRecent.push({ at: Date.now(), sessionId: sid, source, role: typeof message.role === 'string' ? message.role : null });
+      if (idGuardRecent.length > 50) idGuardRecent.shift();
+      trace(`兜底补 id sid=${sid.slice(0, 16)} source=${source} role=${String(message.role)}`);
+    }
+    return patched === null ? decision : { ...decision, messages: patched };
+  }, { prepend: true });
   /** 形状这一维：打断得多狠（颜色关掉时也要能记住 1..3）。 */
   const tierFor = (sid) => {
     const lv = levelFor(sid);
@@ -992,11 +1066,10 @@ export function apply(ctx, config = {}) {
       if (finalNotice.length > 0) {
         return {
           ...decision,
-          messages: [...(decision.messages ?? []), {
-            role: 'user',
+          messages: [...(decision.messages ?? []), injectable(buildUserMessage({
             content: [{ type: 'text', text: finalNotice }],
             source: { kind: 'plugin:' + name },
-          }],
+          }))],
         };
       }
     }
@@ -1020,11 +1093,10 @@ export function apply(ctx, config = {}) {
         .replace(/\{ratio\}/g, String(Math.round(metrics.ratio * 100)));
       return {
         ...decision,
-        messages: [...(decision.messages ?? []), {
-          role: 'user',
+        messages: [...(decision.messages ?? []), injectable(buildUserMessage({
           content: [{ type: 'text', text }],
           source: { kind: 'plugin:' + name },
-        }],
+        }))],
       };
     }
     return decision;
@@ -1522,6 +1594,8 @@ export function apply(ctx, config = {}) {
               minLines: cfg.adaptiveMinLines,
             },
             test: testOverride,
+            idGuard: idGuardSummary(sid),
+            scrub: { recent: scrubRecent.slice(-10) },
           });
         }
         if (req.method === 'POST') {

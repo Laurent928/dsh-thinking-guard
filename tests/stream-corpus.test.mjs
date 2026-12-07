@@ -35,8 +35,20 @@ function makeCtx() {
   return ctx;
 }
 
-/** 把一段文本按指定分片喂进流内中间件，返回掐没掐、以及上层最终收到的 finish。 */
-async function runStream(text, chunkSize, config = {}, sid = 'corpus') {
+/**
+ * 按宿主的方式跑一遍 pre-step waterfall：按注册顺序逐个调用，前一个的结果喂给后一个。
+ * 插件现在不止注册一个 pre-step 监听器（守卫 + 主逻辑），直接取 [0] 会漏掉主逻辑。
+ */
+async function runPreStep(ctx, payload) {
+  let seed = { kind: 'enter', messages: [] };
+  for (const fn of ctx.handlers.get('agent/pre-step') ?? []) {
+    const out = await fn(payload, async () => seed);
+    if (out !== undefined) seed = out;
+  }
+  return seed;
+}
+
+/** 把一段文本按指定分片喂进流内中间件，返回掐没掐、以及上层最终收到的 finish。 */async function runStream(text, chunkSize, config = {}, sid = 'corpus') {
   writeSessionLevel(path.join(HOME, 'thinking-guard.json'), sid, 3);
   const ctx = makeCtx();
   apply(ctx, { adaptiveEnabled: false, level: 3, traceEnabled: false, promptText: '', ...config });
@@ -272,7 +284,7 @@ test('followup 同步抛错：不掐断，原 stop 照常到上层，也不记�
   apply(ctx, { adaptiveEnabled: false, level: 3, traceEnabled: false, promptText: '', streamKillMinChars: 0, streamKillFastContinue: false });
   const env = slowEnv(() => { throw new Error('fixture: inbox rejected'); });
   const agent = { session: { id: 'followup-throw', ownEvents: () => [] }, followup: (m) => { env.calls.push(m); return env.followup(); } };
-  await ctx.handlers.get('agent/pre-step')[0]({ agent, messages: [] }, async () => ({ kind: 'enter', messages: [] }));
+  await runPreStep(ctx, { agent, messages: [] });
 
   const handler = ctx.handlers.get('llm/stream')[0];
   const chunks = [...Array.from({ length: 40 }, () => ({ type: 'reasoning-delta', index: 0, text: '好。\n做。\n' })), { type: 'finish', reason: { kind: 'stop' } }];
@@ -295,7 +307,7 @@ test('followup 返回被拒的 Promise：同样按「没掐」处理', async () 
     session: { id: 'followup-reject', ownEvents: () => [] },
     followup() { calls += 1; return Promise.reject(new Error('fixture: delivery refused')); },
   };
-  await ctx.handlers.get('agent/pre-step')[0]({ agent, messages: [] }, async () => ({ kind: 'enter', messages: [] }));
+  await runPreStep(ctx, { agent, messages: [] });
 
   const handler = ctx.handlers.get('llm/stream')[0];
   const chunks = [...Array.from({ length: 40 }, () => ({ type: 'reasoning-delta', index: 0, text: '好。\n做。\n' })), { type: 'finish', reason: { kind: 'stop' } }];
@@ -314,7 +326,7 @@ test('followup 投递成功：只续一次，且这次真算掐断', async () =>
   apply(ctx, { adaptiveEnabled: false, level: 3, traceEnabled: false, promptText: '', streamKillMinChars: 0, streamKillFastContinue: false });
   let calls = 0;
   const agent = { session: { id: 'followup-ok', ownEvents: () => [] }, followup() { calls += 1; } };
-  await ctx.handlers.get('agent/pre-step')[0]({ agent, messages: [] }, async () => ({ kind: 'enter', messages: [] }));
+  await runPreStep(ctx, { agent, messages: [] });
 
   const handler = ctx.handlers.get('llm/stream')[0];
   const chunks = Array.from({ length: 60 }, () => ({ type: 'reasoning-delta', index: 0, text: '好。\n做。\n' }));

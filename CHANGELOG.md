@@ -2,6 +2,65 @@
 
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 组织，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [2.4.1] - 2026-12-07
+
+**这一版修的是一个会毁会话的注入 bug**，顺带补上兜底与修复工具。
+
+### 事故
+
+`agent/pre-step` 的两处注入（掐断提示 / 退化提示）从 **0.1.0 起**就是手搓对象字面量，漏了 `id`：
+
+```js
+messages: [...(decision.messages ?? []), {
+  role: 'user',
+  content: [{ type: 'text', text: finalNotice }],
+  source: { kind: 'plugin:' + name },
+}]
+```
+
+DSH 写入时只跑 `validateSessionEventData`（不查消息 id），id 校验推迟到加载/恢复。于是这条消息安静落盘，直到下次打开会话才让整份历史被判 `corrupt`：
+
+```
+Error: session event at seq 116386 lacks an identified message (gateway/internal)
+```
+
+2026-12-02 一位真实用户的 **7354 条消息**会话因此完全打不开，只能截到事故点之前恢复，丢掉 2222 条事件（其中 107 条真人对话）。同一插件的慢速续轮（`buildUserMessage`）一直带 id，只有 pre-step 这条漏了。
+
+### 修掉
+
+| # | 修法 |
+|---|---|
+| 1 | 两处注入统一走 `buildUserMessage`（`{ ...input, role: 'user', id: randomUUID() }`），不再手搓 |
+| 2 | 新增 `injectable()` 断言：id 缺失直接抛错，挡在写入之前——宁可这一步失败，也不让整份会话被封死 |
+| 3 | 新增测试：两条注入路径各一条，断言 id 存在；关掉兜底跑，证明是注入点自己带的，不是被补的 |
+
+### 新增：会话写入守卫（默认开）
+
+`agent/pre-step` 上再挂一层 prepend 监听：**任何**插件塞进来、却没带 `id` 的 user 消息，补一个 UUID，写 trace，并在 `/thinking-guard/state` 的 `idGuard` 字段里计数（总数、会话数、最近 10 条来源）。`idGuardEnabled: false` 可关。
+
+为什么补在 pre-step 而不是包装 `session.append`：宿主里 `user/message` 只有四处写入口，三条在 agent-loop，那一行 `session.append("user/message", message)` 直接吃 `decision.messages`，而任何模块级消息到它之前必先过 pre-step——覆盖等价，且不用赌私有方法不被改名。
+
+### 新增：`scripts/repair-session.mjs`
+
+给已经坏掉的会话用。默认只检查；`--apply` 才写回：先备份到 `$DSH_HOME/_backups/session-repair/<时间戳>/`，只重写缺 id 的那几帧，然后逐帧解码、核对行数与未改行，对不上就还原。2026-12-07 在本机 213 份会话上跑过：213 完好、0 待修。
+
+### 打包与文档
+
+- `files` 补上之前漏掉的：`CHANGELOG.md`、`assets/`、`docs/`、`install.cmd`、`install.ps1`、`install.sh`——npm 页面上的 README 图片和链接此前全是断的
+- `install.sh` 补执行位（`git update-index --chmod=+x`；此前 ZIP 里是 644）
+- README 补「macOS / Linux 实机安装未验证」的声明，安装说明统一成 `bash install.sh` 并注明要 Node.js + pnpm
+- 发布前检查加两条：测试必须全过；打包清单必须含 assets/docs/CHANGELOG/install 脚本
+
+### 顺带：按轮诊断
+
+- 历史剥离的 trace 行现在带 `turn/step`：`历史剥离：turn 12 step 3 剔掉 6 行占位、省略 0 段`
+- `GET /thinking-guard/state?sessionId=...` 新增 `scrub.recent`：最近 10 次的轮次、步、削掉行数、省略段数——出问题时能指到具体哪一轮，不用翻整份 trace
+- `idGuard` 支持按会话查：带上 `sessionId` 就返回 `sessionCount`（本会话被补过几次），不传时为 `null`
+
+### 测试
+
+**138 通过 / 0 失败**（新增 6 条：两条注入路径的身份断言、守卫补 id、已有 id 不被改动、修复脚本端到端、按轮诊断；`stream-corpus` 里三条直接调第一个 pre-step 监听器的用例改成走完整 waterfall，因为插件现在注册了两个）。
+
 ## [2.4.0] - 2026-12-05
 
 **换了一层做同一件事**：历史剥离不再重发请求，改成包装 `session.deriveMessages`。顺带修掉四个真问题。

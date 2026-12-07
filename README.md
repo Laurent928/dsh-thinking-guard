@@ -20,7 +20,7 @@
   <a href="package.json"><img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22.15-60a5fa"></a>
   <a href="package.json"><img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.0--rc.1-a78bfa"></a>
   <img alt="tests" src="https://img.shields.io/badge/tests-120%20passing-4ade80">
-  <img alt="version" src="https://img.shields.io/badge/version-2.4.0-f59e0b">
+  <img alt="version" src="https://img.shields.io/badge/version-2.4.1-f59e0b">
 </p>
 
 <p align="center">
@@ -462,6 +462,20 @@ f2dfc169  583 块  501,592 字  嫌疑 215 块  命中 169  全部触发 169  �
 
 **一份失败**：按时间切分做不了——前 40 天一个空转块都没有，全部集中在 10-27 之后。这条如实写在这里，因为它同时暴露了「空转不是一直存在，是某个时间点之后才出现的」。
 
+## 🔧 会话已经坏了怎么修（v2.4.1）
+
+一条消息没有 `id`，DSH 在**加载**时才校验，于是整份会话会报 `lacks an identified message`、打不开。修法不是截断历史，是把那个 `id` 补回去：
+
+```bash
+node scripts/repair-session.mjs                     # 只检查，不改文件
+node scripts/repair-session.mjs --apply             # 原地修复（先备份，写完逐帧回读校验）
+node scripts/repair-session.mjs --session <会话目录>  # 只处理一个会话
+```
+
+它只改「缺 id 的那几行」，其余行按原始字节保留；写回前把原文件复制到 `$DSH_HOME/_backups/session-repair/<时间戳>/`，写回后逐帧解码、核对行数与未改行；任何一步对不上就从备份还原。
+
+典型的受伤方式：某个插件往 `agent/pre-step` 里塞了一条手搓的 user 消息，漏了 `id`。本插件 2.4.0 及更早的两处注入就是这样（见 CHANGELOG 2.4.1）。
+
 ## 🎯 剥完之后，意思还在吗
 
 这才是这套东西真正的卖点，所以它得能被验，不能只丢一句「我们保留了 92%」
@@ -648,6 +662,7 @@ profile patch 里可覆盖任意一项
 | `scrubStripMinDropped` | `5` | strip 模式下，一块里至少剔掉这么多行才动手 |
 | `scrubStrategy` | `redispatch` | `redispatch` = 克隆 options 重新发起（能绕开深冻结）；`inplace` = 原地改（冻结时抛错，只留作对照） |
 | `traceEnabled` | `true` | 把中间件的关键节点写进 `$DSH_HOME/thinking-guard-trace.log` |
+| `idGuardEnabled` | `true` | 会话写入守卫：给缺 `id` 的 user 消息补一个 UUID，避免整份会话在加载时被判 corrupt |
 
 ### 一个容易误会的参数
 
@@ -665,6 +680,14 @@ profile patch 里可覆盖任意一项
 这个文件按 mtime 缓存，拨完下一次请求就吃到，**不用重启 DSH**。中间件读的是 `readSwitch('scrub') ?? cfg.scrubDegenerateHistory`，所以配置仍是默认值，开关只做覆盖。
 
 想做一次诚实的 A/B：插件从不改你的会话日志，所以照着原样把同一个重问题问两遍、中间拨一次开关就行。早前在同一次会话里这么试过——开着的时候那对「做。⏎好。」没再出现，关掉之后又回来了。
+
+### 会话写入守卫（v2.4.1）
+
+`agent/pre-step` 上还有一层兜底：**任何**插件塞进来、却没带 `id` 的 user 消息，都会被补上一个 UUID，同时写 trace，并在 `/thinking-guard/state` 的 `idGuard` 字段里计数（总数 + 最近 10 条的来源）。
+
+为什么需要它：DSH 写入时只校验事件形状，消息身份留到加载/恢复才查——一条缺 id 的消息不会当场报错，却能让整份会话下次打开时报 `lacks an identified message`（2026-12-02 一位真实用户的 7354 条会话就是这样损坏的）。守卫只补身份、不动内容；`idGuardEnabled: false` 可以关掉。
+
+想知道它到底动了哪一轮：trace 里每行历史剥离现在带 `turn/step`，`GET /thinking-guard/state?sessionId=...` 的 `scrub.recent` 给出最近 10 次的轮次、步、削掉行数；`idGuard` 里另有本会话被补过几次（`sessionId` / `sessionCount`）。
 
 
 ---
@@ -689,6 +712,7 @@ return module.exports; } });
 
 - **`stop_sequences` 对思考无效——已证伪，别再指望它止血**（2026-11-24 实测）：代码路径是通的（`config.stop` → `GenerateOptions.stop` → 序列化成 `stop_sequences`，请求头里能看到那三条），服务端也接受了；但思考流**没有在那里停下**——响应块第 19 行出现裸三连之后，它照样一路跑到 121 行。所以挂载门槛已经抬到 `level >= 99`，正常路径不再发它
 - 召回率只有出事那一个会话作证；精度在另外 5 个会话 968 个正常块上零误报
+- **macOS / Linux 实机安装没跑过**：`install.sh` 只在离线宿主上验过，要 Node.js + pnpm；Windows 那条（`install.cmd` / `install.ps1`）在全新安装和覆盖升级两种情况下都实测通过
 - **档 3 的伪造续轮没在真实空转上跑过**：只在测试钩子里制造过。真触发时它会在会话历史里留下一条 `get_goal` 假调用，这是明码标出来的代价
 - **`get_goal` 不是每个预设都有**：真缺了这次调用会失败，但 finish 已经是 `tool-calls`，这一轮照样往下走，代价是历史里多一条错误记录
 - **英文判据的召回**：2026-12-05 在 19,619 个真实推理块里找到 301 个整行英文占位词，其中 **283 个是孤立的**（前后是空行）——那是模型换段落的节奏，不是空转，旧版逐行删等于在治正常的呼吸。判据据此换成「同词紧邻 或 相邻词对重复 ≥3 次」：八行状态序列和孤立单行保留，连续同词（出现过 601 行 `OK.` 的样本）和交替（`Done./Hmm./Done./Hmm.`）都删。离线回放下 8 个块被剥、204 个块保留。真实流里会不会漏，还要等遇到才知道

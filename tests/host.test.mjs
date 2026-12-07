@@ -1042,3 +1042,102 @@ test('运行时开关：scrub=false 恢复原方法，拨回来下一步恢复�
     writeSwitch('scrub', true);
   }
 });
+
+// ---------- 2026-12-07：注入身份与会话写入守卫 ----------
+// 事故：两处 pre-step 注入从 0.1.0 起就没带 id；缺 id 的 user/message 落盘后，
+// DSH 下次加载整份会话会被判 corrupt。下面三条把「自己带 id」和「替别人兜底」分开验。
+
+test('注入消息必须带 id：掐断提提示（pre-step / afterKill 路径）', async () => {
+  const file = path.join(HOME, 'thinking-guard.json');
+  writeSessionLevel(file, 'inject-id-kill', 3);
+  const ctx = makeCtx();
+  // 守卫关掉：这条要证明**注入点自己**带 id，不是被兜底补上的
+  apply(ctx, { adaptiveEnabled: false, level: 3, idGuardEnabled: false, streamKillRun: 15, streamKillMinChars: 0, streamKillFastContinue: true });
+  const handler = ctx.handlers.get('llm/stream')[0];
+  const chunks = Array.from({ length: 40 }, () => ({ type: 'reasoning-delta', index: 0, text: '做。\n' }));
+  const next = async function* () { for (const c of chunks) yield c; };
+  for await (const c of handler({ sessionId: 'inject-id-kill', tools: [{ name: 'get_goal' }] }, next)) { /* 消费 */ }
+
+  const decision = await waterfall(ctx, 'agent/pre-step', {
+    agent: { session: { id: 'inject-id-kill', ownEvents: () => [] } },
+    messages: [],
+  }, { kind: 'enter', messages: [] });
+  const injected = decision.messages.at(-1);
+  assert.ok(injected && injected.content, '掐断后下一步应注入提示');
+  assert.ok(typeof injected.id === 'string' && injected.id.length > 0, '注入消息必须带 id，缺了整份会话会在加载时拒载');
+  assert.equal(injected.source.kind, 'plugin:thinking-guard');
+});
+
+test('注入消息必须带 id：退化提示（pre-step / noticeText 路径）', async () => {
+  const ctx = makeCtx();
+  apply(ctx, { adaptiveEnabled: false, level: 2, idGuardEnabled: false, noticeText: '上一步空转 {maxRun} 行。直接调工具。' });
+  const decision = await waterfall(ctx, 'agent/pre-step', blockOf(LOOP), { kind: 'enter', messages: [] });
+  const injected = decision.messages.at(-1);
+  assert.ok(injected && injected.content, '退化时应注入提示');
+  assert.ok(typeof injected.id === 'string' && injected.id.length > 0, '注入消息必须带 id');
+});
+
+test('会话写入守卫：别的插件裸塞的消息被补上 id，且计数可见', async () => {
+  const ctx = makeCtx();
+  // 先注册一个「别的插件」：手搓对象、不带 id
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next();
+    if (decision?.kind !== 'enter') return decision;
+    return {
+      ...decision,
+      messages: [...decision.messages, { role: 'user', content: [{ type: 'text', text: '来自别的插件' }], source: { kind: 'plugin:other' } }],
+    };
+  });
+  apply(ctx, { adaptiveEnabled: false, level: 0 });
+
+  const decision = await waterfall(ctx, 'agent/pre-step', {
+    agent: { session: { id: 'guard-sess', ownEvents: () => [] } },
+    messages: [],
+  }, { kind: 'enter', messages: [] });
+  const patched = decision.messages.at(-1);
+  assert.equal(patched.source.kind, 'plugin:other');
+  assert.ok(typeof patched.id === 'string' && patched.id.length > 0, '守卫必须给缺 id 的消息补上');
+
+  const route = ctx.routes[0];
+  const req = { method: 'GET', url: '/thinking-guard/state?sessionId=guard-sess', socket: { remoteAddress: '127.0.0.1' }, on() {}, destroy() {} };
+  let payload = null;
+  const res = { writeHead() {}, end(text) { payload = JSON.parse(text || '{}'); } };
+  await route.handler(req, res);
+  assert.equal(payload.idGuard.enabled, true);
+  assert.equal(payload.idGuard.total, 1, '补过一次应计数');
+  assert.equal(payload.idGuard.sessionId, 'guard-sess', '要能按会话问');
+  assert.equal(payload.idGuard.sessionCount, 1, '按会话计数');
+  assert.equal(payload.idGuard.recent.at(-1).source, 'plugin:other');
+});
+
+test('会话写入守卫：已有 id 的消息原样保留', async () => {
+  const ctx = makeCtx();
+  apply(ctx, { adaptiveEnabled: false, level: 0 });
+  const existing = { id: 'keep-me', role: 'user', content: [{ type: 'text', text: '本来就带' }], source: { kind: 'plugin:other' } };
+  const decision = await waterfall(ctx, 'agent/pre-step', {
+    agent: { session: { id: 'guard-keep', ownEvents: () => [] } },
+    messages: [existing],
+  }, { kind: 'enter', messages: [existing] });
+  assert.equal(decision.messages[0].id, 'keep-me');
+  assert.equal(decision.messages[0], existing, '不该无谓重建对象');
+});
+
+test('历史剥离诊断：/state 能报出哪一轮削了几行', async () => {
+  const ctx = makeCtx();
+  apply(ctx, { level: 1, adaptiveEnabled: false });
+  const { session, enter } = historyFixture(ctx, 'scrub-diag');
+  await enter(7);
+  session.deriveMessages();
+
+  const route = ctx.routes[0];
+  const req = { method: 'GET', url: '/thinking-guard/state?sessionId=scrub-diag', socket: { remoteAddress: '127.0.0.1' }, on() {}, destroy() {} };
+  let payload = null;
+  const res = { writeHead() {}, end(text) { payload = JSON.parse(text || '{}'); } };
+  await route.handler(req, res);
+
+  const last = payload.scrub.recent.at(-1);
+  assert.ok(last, '削过就该留下一条诊断');
+  assert.equal(last.turn, 7);
+  assert.equal(last.step, 1);
+  assert.ok(last.stripped > 0, `stripped=${last.stripped}`);
+});

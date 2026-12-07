@@ -20,7 +20,7 @@
   <a href="package.json"><img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22.15-60a5fa"></a>
   <a href="package.json"><img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.0--rc.1-a78bfa"></a>
   <img alt="tests" src="https://img.shields.io/badge/tests-120%20passing-4ade80">
-  <img alt="version" src="https://img.shields.io/badge/version-2.4.0-f59e0b">
+  <img alt="version" src="https://img.shields.io/badge/version-2.4.1-f59e0b">
 </p>
 
 <p align="center">
@@ -421,6 +421,20 @@ Those thresholds come from those 4,504 real English blocks: duplicate-sentence s
 
 ---
 
+## 🔧 Repairing a session that is already broken (v2.4.1)
+
+One message without an `id` is enough: DSH only checks message identity when it **loads** a session, so the whole history fails with `lacks an identified message`. The fix is not to truncate the history — it is to put the `id` back:
+
+```bash
+node scripts/repair-session.mjs                     # check only, no writes
+node scripts/repair-session.mjs --apply             # repair in place (backup + frame-by-frame readback)
+node scripts/repair-session.mjs --session <dir>     # one session only
+```
+
+It rewrites only the lines that lack an `id`, keeping every other byte as it was; the original file is copied to `$DSH_HOME/_backups/session-repair/<timestamp>/` first, and after writing it decodes every frame and compares line counts and untouched lines. If anything disagrees, it restores the backup.
+
+The usual way this damage happens: a plugin appends a hand-built user message in `agent/pre-step` and forgets the `id`. That is exactly what this plugin did in 2.4.0 and earlier (see CHANGELOG 2.4.1).
+
 ## 🎯 Does the meaning survive?
 
 This is the actual selling point, so it has to be checkable — not just a claim that "we keep 92%"
@@ -611,6 +625,7 @@ Any key can be overridden from the profile patch
 | `fakeToolName` | `get_goal` | Tool name used by the synthesized call. Must be read-only and idempotent |
 | `followupFallback` | `true` | Slow path: resume by delivering a message through `agent.followup` |
 | `traceEnabled` | `true` | Write middleware checkpoints to `$DSH_HOME/thinking-guard-trace.log` |
+| `idGuardEnabled` | `true` | Session write guard: give any `user` message that lacks an `id` a UUID, so a session never becomes unloadable |
 
 #### Runtime switch (no restart)
 
@@ -625,6 +640,14 @@ The file is read by mtime, so the next request picks it up. No restart. The midd
 
 How to run an honest A/B in one session: leave the history as it is (the plugin never edits it), ask the same heavy question twice, and flip the switch in between. Doing that earlier in one session: with rewriting on the 「做。⏎好。」 pair stopped appearing; with it off the pair came back.
 
+### Session write guard (v2.4.1)
+
+`agent/pre-step` also carries a last line of defence: **any** `user` message that arrives from any plugin without an `id` gets a UUID, a trace line, and a counter in `/thinking-guard/state` under `idGuard` (total plus the last 10 sources).
+
+Why it exists: DSH validates the event shape on write but defers message identity to load/restore. A missing `id` never fails at the write, so it silently lands on disk and makes the whole session unloadable the next time it is opened (a real user lost a 7,354-message session to exactly this on 2026-12-02). The guard adds identity only, never touches content, and can be turned off with `idGuardEnabled: false`.
+
+To see where it acted: every history-scrub trace line now carries `turn/step`, and `GET /thinking-guard/state?sessionId=...` returns `scrub.recent` with the last 10 turns, steps and stripped-line counts; `idGuard` additionally reports how many times the queried session was patched (`sessionId` / `sessionCount`).
+
 ### One parameter that fools people
 
 `stopSequences` looks like the obvious cure, but **it only affects the answer body, not thinking** — DeepSeek will not truncate reasoning on it. It is kept because it may still constrain the answer text. Do not count on it for loops
@@ -636,6 +659,7 @@ How to run an honest A/B in one session: leave the history as it is (the plugin 
 - **The synthesized continuation has only been exercised through the test hook**, not by a genuinely degenerate rollout. When it does fire, a fake `get_goal` call lands in your history — that is the price, stated up front
 - **`get_goal` may not exist in every preset.** If it is missing the call fails, but the finish reason is already `tool-calls`, so the turn continues anyway — you just get an error entry in history
 - **Recall rests on the one session that blew up**; precision is zero false positives across 968 normal blocks in five other sessions
+- **macOS / Linux installs have not been run on real hardware**: `install.sh` was only exercised on an offline host and needs Node.js + pnpm; the Windows path (`install.cmd` / `install.ps1`) is verified for both a fresh install and an overwrite upgrade
 - **The English detector's recall is unverified** (precision: zero false positives on 4,504 real English blocks) — there is not a single English loop sample in our corpus
 - **The exact-period detector has only been validated on reconstructed corpora, and has not yet won a single new catch on live traffic.** Replayed over 17,795 real thought blocks (38.8M characters) on 2026-11-26, it fired on 68 blocks — **all of them Chinese filler rotation** (periods 4/8/16/20/43) — while all five shapes it was built for (protocol closing tags, symbol runs, long Chinese sentences, Russian, multi-K citation loops) appear **zero times** in our own corpus, and every hit clustered in 4 old incident sessions. The upshot is a narrow false-positive surface, since it demands a verbatim repeat (the one false positive that version produced was "48 consecutive newlines", since fixed); the cost is that **real recall is still unknown** until someone hits one
 - **Periods longer than the window are invisible**: 12,288-character window, four repeats minimum, so a cycle with a period above 3,072 characters is not caught (such a turn would usually hit max-tokens long before anyway)

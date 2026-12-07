@@ -5,7 +5,7 @@ function sameStep(position, { turn, step }) {
 }
 
 /** Stage after pre-step and install only when the agent enters request preparation. */
-export function installHistoryScrub(ctx, { enabled, scrub, trace }) {
+export function installHistoryScrub(ctx, { enabled, scrub, trace, onScrub }) {
   const pending = new WeakMap();
   const installed = new Map();
   const memo = new WeakMap();
@@ -31,14 +31,18 @@ export function installHistoryScrub(ctx, { enabled, scrub, trace }) {
     }
   }
 
-  function scrubOne(message) {
+  function scrubOne(message, position) {
     if (message?.role !== 'assistant') return message;
     if (memo.has(message)) return memo.get(message);
     const result = scrub([message]);
     const projected = result.messages[0];
     memo.set(message, projected);
     if (result.stripped || result.removed) {
-      trace('历史剥离：剔掉 ' + result.stripped + ' 行占位、省略 ' + result.removed + ' 段');
+      const where = Number.isInteger(position?.turn) ? `turn ${position.turn} step ${position.step} ` : '';
+      trace('历史剥离：' + where + '剔掉 ' + result.stripped + ' 行占位、省略 ' + result.removed + ' 段');
+      try {
+        onScrub?.({ turn: position?.turn ?? null, step: position?.step ?? null, stripped: result.stripped, removed: result.removed, at: Date.now() });
+      } catch { /* 诊断回调不许影响剥离本身 */ }
     }
     return projected;
   }
@@ -50,7 +54,8 @@ export function installHistoryScrub(ctx, { enabled, scrub, trace }) {
       if (typeof original !== 'function') return;
       const descriptor = Object.getOwnPropertyDescriptor(session, METHOD);
       // Request preparation can still fail after agent/request. The first stream start confirms this install.
-      const record = { active: true, descriptor, provisional: position, wrapper: undefined };
+      // `position` 单独留一份给诊断用：provisional 会在流开始时被清掉，诊断不该跟着丢。
+      const record = { active: true, descriptor, provisional: position, position, wrapper: undefined };
       record.wrapper = function deriveMessages() {
         if (!record.active) return original.call(this);
         if (!enabled(session.id)) {
@@ -59,7 +64,7 @@ export function installHistoryScrub(ctx, { enabled, scrub, trace }) {
         }
         const messages = original.call(this);
         try {
-          const projected = messages.map(scrubOne);
+          const projected = messages.map((message) => scrubOne(message, record.position));
           return projected.some((message, index) => message !== messages[index]) ? projected : messages;
         } catch (error) {
           trace('历史剥离：沿用原始历史 ' + String(error));
