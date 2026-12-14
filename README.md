@@ -20,7 +20,7 @@
   <a href="package.json"><img alt="Node" src="https://img.shields.io/badge/node-%3E%3D22.15-60a5fa"></a>
   <a href="package.json"><img alt="DSH" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.0--rc.1-a78bfa"></a>
   <img alt="tests" src="https://img.shields.io/badge/tests-120%20passing-4ade80">
-  <img alt="version" src="https://img.shields.io/badge/version-2.4.1-f59e0b">
+<img alt="version" src="https://img.shields.io/badge/version-2.4.2-f59e0b">
 </p>
 
 <p align="center">
@@ -748,4 +748,3 @@ node scripts/replay-block.mjs block.txt --json   # 机读
   <br>
   <sub><a href="https://github.com/Laurent928/dsh-thinking-guard/stargazers">能不能给颗星</a>？会开心很久的。</sub>
 </p>
-

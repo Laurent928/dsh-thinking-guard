@@ -1,6 +1,6 @@
 {
   "name": "@laurent928/dsh-thinking-guard",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "Reasoning-loop guard: strips the placeholder lines (做。/好。) that models fall into inside the thinking channel, keeps every real sentence, and only cuts a genuine loop.",
   "type": "module",
   "license": "MIT",
@@ -60,6 +60,6 @@
   },
   "engines": {
     "node": ">=22.15",
-    "dsh": ">=0.2.0-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"
   }
 }

@@ -2,6 +2,16 @@
 
 按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 组织，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [2.4.2] - 2026-12-14
+
+**只改版本声明，行为一行没动。** DSH 升到 `0.3.0-rc.1` 后本插件被拒载：`engines.dsh` 封顶在 `<0.3.0-0`。
+
+改的是两处 `engines.dsh`（`package.json` 与 `dsh.plugin.json`），新范围 `>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`。
+
+核过的挂点：`agent/pre-step`、`agent/request`、`llm/stream`、`ctx.systemPrompt.section()`、`webServer` 服务。从 `0.2.2-rc.5` 到 `0.3.0-rc.1` 的 upgrade-guide 全部条目里没有一条改到这些面；三个事件名在 0.3 的 `dsh-agent` / `dsh-agent-loop` / `dsh-llm` 源码里逐个确认还在，`webServer` 服务名与 `register({kind:'exact'})` 的路由表也未变（`dsh-host-webserver` 的 `register(route)` 里仍是 `route.kind === "exact"`）。
+
+未验证：`lib/client.js` 在 React 19 下的表现没测。
+
 ## [2.4.1] - 2026-12-07
 
 **这一版修的是一个会毁会话的注入 bug**，顺带补上兜底与修复工具。
