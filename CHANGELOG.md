@@ -6,11 +6,13 @@
 
 **只改版本声明，行为一行没动。** DSH 升到 `0.3.0-rc.1` 后本插件被拒载：`engines.dsh` 封顶在 `<0.3.0-0`。
 
-改的是两处 `engines.dsh`（`package.json` 与 `dsh.plugin.json`），新范围 `>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`。
+改的是两处 `engines.dsh`（`package.json` 与 `dsh.plugin.json`），新范围 `>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.3.1-0`：收住 0.3.0 整个 RC 序列和 0.3.0 正式版，不提前承诺 0.3.1 之后。
 
-核过的挂点：`agent/pre-step`、`agent/request`、`llm/stream`、`ctx.systemPrompt.section()`、`webServer` 服务。从 `0.2.2-rc.5` 到 `0.3.0-rc.1` 的 upgrade-guide 全部条目里没有一条改到这些面；三个事件名在 0.3 的 `dsh-agent` / `dsh-agent-loop` / `dsh-llm` 源码里逐个确认还在，`webServer` 服务名与 `register({kind:'exact'})` 的路由表也未变（`dsh-host-webserver` 的 `register(route)` 里仍是 `route.kind === "exact"`）。
+挂点逐个核过：`agent/pre-step`（含 `prepend`）、`agent/request`、`llm/stream`（异步生成器）、`ctx.systemPrompt.section()`（`order` 与 `interpolate` 都还在）、`webServer.register({kind:'exact'})`。升级指南从 `0.2.2-rc.5` 到 `0.3.0-rc.1` 的条目里没有一条点名这些面；对应实现在 0.3 里逐个确认仍在。历史整理依赖的 `session.deriveMessages()` 也还在（`dsh-session-store`）。
 
-未验证：`lib/client.js` 在 React 19 下的表现没测。
+浏览器半边不用动：只用了 `createElement` / `useState` / `useRef` / `useEffect` / `useCallback`，没有 React 19 移除的接口；`conversation.input.right` 槽仍在，字形在 React 19.3.1 下能挂上。
+
+未验证：真实 GUI 里的拖动、切档、轮询与深色主题；2/3 档的实际打断与续轮（trace 只证明 1 档透传）。
 
 ## [2.4.1] - 2026-12-07
 
